@@ -1,21 +1,13 @@
-// Block Info: a small box naming what the crosshair is on, a block or a mob,
-// with the tool it wants, how far a crop has grown, the mod it comes from and
-// whatever else the config turns on. The toggle key (I) or `/blockinfo` shows
-// and hides it; the settings screen (O), the settings page in Options > Mods
-// and `config/block_info.cfg` change the rest.
-// This file is both the mod's Cargo library (its tests) and the module the
-// bundle adds to the game: no game types here, the hook adapters bring plain
-// values in and take draws out.
-use std::cell::RefCell;
-use std::fs;
-use std::path::PathBuf;
+//! Block Info: a small box naming what the crosshair is on, a block or a mob,
+//! with the tool it wants, how far a crop has grown, the mod it comes from and
+//! whatever else the config turns on. The toggle key (I) or `/blockinfo` shows
+//! and hides it; the settings screen (O), the settings page in Options > Mods
+//! and `config/block_info.cfg` change the rest.
+//! No game types here: the hooks bring plain values in and take draws out.
 
-/// The mod's id: its settings folder and its keys' lines.
+/// The mod's id: its settings folder, its keys and its screen.
 pub const ID: &str = "block_info";
 pub const NAME: &str = "Block Info";
-pub const VERSION: &str = "1.0.0";
-pub const DESCRIPTION: &str = "What the crosshair is on: name, tool, crop growth, mod and more. \
-     I shows / hides it, O opens its settings; also here or in config/block_info.cfg.";
 /// The keys' names and defaults.
 pub const KEY_TOGGLE: &str = "toggle";
 pub const DEFAULT_TOGGLE: &str = "key.keyboard.i";
@@ -23,16 +15,16 @@ pub const KEY_MENU: &str = "menu";
 pub const DEFAULT_MENU: &str = "key.keyboard.o";
 /// The chat command, without its slash.
 pub const COMMAND: &str = "blockinfo";
+/// The words it takes alone; `set <key> <value>` is the other way to use it.
+pub const COMMAND_WORDS: [&str; 6] = ["on", "off", "toggle", "menu", "reload", "reset"];
 /// The config file, in the game's `config/` folder.
 pub const CONFIG_FILE: &str = "block_info.cfg";
 /// A line of the game's font, in GUI pixels.
 const FONT_HEIGHT: f32 = 8.0;
 /// An item icon's side.
-const ICON: f32 = 16.0;
+pub const ICON: f32 = 16.0;
 /// Between the icon and the text.
 const ICON_GAP: f32 = 4.0;
-/// The scale the settings page steps through.
-const SCALES: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 // The look of the Horizon mods' own screens (Waypoints, Voice Chat).
 const PANEL: u32 = 0xE010_1018;
@@ -63,7 +55,7 @@ pub enum Position {
 }
 
 impl Position {
-    const ALL: [Position; 6] = [
+    pub const ALL: [Position; 6] = [
         Position::TopCenter,
         Position::TopLeft,
         Position::TopRight,
@@ -71,7 +63,7 @@ impl Position {
         Position::BottomRight,
         Position::Crosshair,
     ];
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Position::TopCenter => "top_center",
             Position::TopLeft => "top_left",
@@ -117,9 +109,9 @@ pub enum Background {
 }
 
 impl Background {
-    const ALL: [Background; 4] =
+    pub const ALL: [Background; 4] =
         [Background::Panel, Background::Tooltip, Background::Flat, Background::None];
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Background::Panel => "panel",
             Background::Tooltip => "tooltip",
@@ -147,7 +139,8 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn key(self) -> &'static str {
+    pub const ALL: [Mode; 2] = [Mode::Toggle, Mode::Hold];
+    pub fn key(self) -> &'static str {
         match self {
             Mode::Toggle => "toggle",
             Mode::Hold => "hold",
@@ -157,7 +150,7 @@ impl Mode {
 
 /// The on/off lines of the box, in the order the settings page lists them:
 /// config key, settings label.
-const FLAGS: [(&str, &str); 15] = [
+pub const FLAGS: [(&str, &str); 15] = [
     ("show_icon", "Icon"),
     ("show_name", "Name"),
     ("show_id", "Registry id"),
@@ -191,6 +184,11 @@ const COLORS: [(&str, &str); 13] = [
     ("color_health", "entity health"),
     ("color_growth", "the crop growth bar"),
 ];
+
+/// The config keys that are also rows on the page in Options > Mods.
+pub fn setting_keys() -> impl Iterator<Item = &'static str> {
+    ["shown", "mode", "position", "scale", "background"].into_iter().chain(FLAGS.map(|f| f.0))
+}
 
 /// Every setting. Saved whole to `config/block_info.cfg`, comments and all.
 #[derive(Clone, Debug, PartialEq)]
@@ -300,8 +298,33 @@ impl Config {
             _ => return None,
         })
     }
-    fn flag_value(&self, key: &str) -> bool {
+    pub fn flag_value(&self, key: &str) -> bool {
         self.clone().flag(key).is_some_and(|v| *v)
+    }
+    /// The value of a `setting_keys` key as the game keeps it for the page in
+    /// Options > Mods: a choice is its place in `ALL`.
+    pub fn setting(&self, key: &str) -> Option<String> {
+        fn place<T: PartialEq>(all: &[T], now: T) -> Option<String> {
+            all.iter().position(|v| *v == now).map(|i| i.to_string())
+        }
+        match key {
+            "mode" => place(&Mode::ALL, self.mode),
+            "position" => place(&Position::ALL, self.position),
+            "background" => place(&Background::ALL, self.background),
+            "scale" => Some(self.scale.to_string()),
+            _ => self.clone().flag(key).map(|v| v.to_string()),
+        }
+    }
+    /// Takes a value as `setting` gives it.
+    fn apply_setting(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let named = |all: &[&'static str]| value.parse().ok().and_then(|i: usize| all.get(i).copied());
+        let name = match key {
+            "mode" => named(&Mode::ALL.map(Mode::key)),
+            "position" => named(&Position::ALL.map(Position::key)),
+            "background" => named(&Background::ALL.map(Background::key)),
+            _ => None,
+        };
+        self.apply(key, name.unwrap_or(value))
     }
     fn color(&self, key: &str) -> u32 {
         COLORS
@@ -395,7 +418,7 @@ impl Config {
             out.push_str(&s);
             out.push('\n');
         };
-        line(format!("# {NAME} {VERSION}: what the crosshair is on."));
+        line(format!("# {NAME}: what the crosshair is on."));
         line("# Saved by the settings page in Options > Mods; edit it by hand, then".into());
         line("# `/blockinfo reload`, or change one value with `/blockinfo set <key> <value>`.".into());
         line(String::new());
@@ -441,67 +464,6 @@ impl Config {
             None => *h == id,
         })
     }
-
-    /// The settings page's buttons.
-    pub fn labels(&self) -> Vec<String> {
-        let mut labels = vec![
-            format!("Shown: {}", on_off(self.shown)),
-            format!(
-                "Key: {}",
-                if self.mode == Mode::Toggle { "Toggles" } else { "Hold to show" }
-            ),
-            format!("Position: {}", self.position.label()),
-            format!("Scale: {}x", self.scale),
-            format!("Background: {}", self.background.label()),
-        ];
-        for (key, label) in FLAGS {
-            labels.push(format!("{label}: {}", on_off(self.flag_value(key))));
-        }
-        labels.push("Reload config file".into());
-        labels.push("Reset to defaults".into());
-        labels
-    }
-
-    /// A click on button `i` of `labels`.
-    pub fn click(&mut self, i: usize) -> Click {
-        match i {
-            0 => self.shown = !self.shown,
-            1 => {
-                self.mode = match self.mode {
-                    Mode::Toggle => Mode::Hold,
-                    Mode::Hold => Mode::Toggle,
-                }
-            }
-            2 => self.position = next(&Position::ALL, self.position),
-            3 => {
-                self.scale = SCALES
-                    .iter()
-                    .copied()
-                    .find(|s| *s > self.scale + 0.01)
-                    .unwrap_or(SCALES[0])
-            }
-            4 => self.background = next(&Background::ALL, self.background),
-            i if i - 5 < FLAGS.len() => {
-                if let Some(flag) = self.flag(FLAGS[i - 5].0) {
-                    *flag = !*flag;
-                }
-            }
-            i if i == 5 + FLAGS.len() => return Click::Reload,
-            i if i == 6 + FLAGS.len() => {
-                *self = Self::default();
-            }
-            _ => return Click::Nothing,
-        }
-        Click::Changed
-    }
-}
-
-/// What a settings click asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Click {
-    Changed,
-    Reload,
-    Nothing,
 }
 
 fn next<T: Copy + PartialEq>(all: &[T], now: T) -> T {
@@ -532,7 +494,7 @@ fn parse_color(v: &str) -> Option<u32> {
     }
 }
 
-/// What the crosshair is on, as the hook adapter read it from the game.
+/// What the crosshair is on, as `target` read it from the game.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Target {
     /// `minecraft:grass_block`, `minecraft:cow`.
@@ -840,7 +802,7 @@ pub fn place(cfg: &Config, size: [f32; 2], screen: [f32; 2]) -> [f32; 2] {
     let [sw, sh] = screen;
     let [x, y] = match cfg.position {
         Position::Crosshair => [(sw - w) / 2.0, sh / 2.0 + 10.0],
-        // Every other position the adapter gets from the game's corners;
+        // The corners are the game's to place, below other mods' boxes;
         // these are only their fallback.
         Position::TopLeft => [2.0, 2.0],
         Position::TopRight => [sw - w - 2.0, 2.0],
@@ -914,17 +876,20 @@ pub fn run(cfg: &mut Config, command: &str) -> Option<Ran> {
     Some(ran)
 }
 
-/// The mod's state on the window's thread.
+/// The mod's state. The tick hook does its reading and writing: the config
+/// file, the page in Options > Mods, chat.
 #[derive(Default)]
 pub struct State {
+    /// None until the file was read.
     config: Option<Config>,
-    path: Option<PathBuf>,
-    /// The key is down (for hold mode).
-    pub held: bool,
+    /// The config as the page in Options > Mods has it.
+    on_page: Option<Config>,
+    /// The config changed since it was written to its file.
+    unsaved: bool,
+    reload_requested: bool,
     /// Lines for chat the next time a hook can write there.
     notes: Vec<String>,
-    /// The settings screen is open, asked to open or to close.
-    pub menu_open: bool,
+    /// The settings screen was asked to open or to close.
     open_requested: bool,
     close_requested: bool,
     /// Reset was clicked once and asks to be clicked again.
@@ -934,56 +899,90 @@ pub struct State {
 }
 
 impl State {
-    /// The config, read from `path` the first time (and written there with
-    /// the defaults when it is missing).
-    pub fn config(&mut self, path: Option<PathBuf>) -> &mut Config {
-        if self.config.is_none() {
-            self.path = path;
-            self.load();
-        }
-        self.config.get_or_insert_with(Config::default)
+    /// Whether the file is to be read: at first, and when asked to again.
+    pub fn wants_load(&self) -> bool {
+        self.config.is_none() || self.reload_requested
     }
-    fn load(&mut self) {
-        let text = self.path.as_ref().and_then(|p| fs::read_to_string(p).ok());
-        let config = match text {
-            Some(text) => {
+    /// Takes the file's text. With no file yet, the defaults, to be written
+    /// there; with one that can't be read, what the config was.
+    pub fn load(&mut self, file: Result<Option<String>, String>) {
+        let again = std::mem::take(&mut self.reload_requested);
+        match file {
+            Ok(Some(text)) => {
                 let (config, notes) = Config::parse(&text);
-                self.notes
-                    .extend(notes.into_iter().map(|n| format!("{NAME} config, {n}")));
-                config
+                self.notes.extend(notes.into_iter().map(|n| format!("{NAME} config, {n}")));
+                self.config = Some(config);
             }
-            None => {
-                let config = Config::default();
-                self.config = Some(config.clone());
-                self.save();
-                config
+            Ok(None) => {
+                self.config = Some(Config::default());
+                self.unsaved = true;
             }
+            Err(e) => {
+                self.cfg();
+                self.notes.push(format!("{NAME}: can't read config/{CONFIG_FILE}: {e}"));
+                return;
+            }
+        }
+        if again {
+            self.notes.push(format!("{NAME}: config reloaded"));
+        }
+    }
+    /// The file's new text, once after each change.
+    pub fn take_unsaved(&mut self) -> Option<String> {
+        std::mem::take(&mut self.unsaved).then(|| self.cfg().to_text())
+    }
+    pub fn save_failed(&mut self, why: &str) {
+        self.notes.push(format!("{NAME}: can't save config/{CONFIG_FILE}: {why}"));
+    }
+    /// The page's rows the config no longer agrees with, and their values.
+    pub fn take_changed_settings(&mut self) -> Vec<(&'static str, String)> {
+        if self.on_page == self.config {
+            return Vec::new();
+        }
+        let old = std::mem::replace(&mut self.on_page, self.config.clone());
+        let Some(config) = &self.config else {
+            return Vec::new();
         };
-        self.config = Some(config);
+        setting_keys()
+            .filter_map(|key| Some((key, config.setting(key)?)))
+            .filter(|(key, value)| {
+                old.as_ref().and_then(|o| o.setting(key)).as_ref() != Some(value)
+            })
+            .collect()
     }
-    /// Reads the file again.
-    pub fn reload(&mut self) {
-        self.load();
-        self.notes.push(format!("{NAME}: config reloaded"));
-    }
-    /// Writes the config to its file.
-    pub fn save(&mut self) {
-        let (Some(path), Some(config)) = (&self.path, &self.config) else {
+    /// The player changed row `key` on the page; without a value it is back
+    /// at its default.
+    pub fn setting_changed(&mut self, key: &str, value: Option<String>) {
+        let Some(value) = value.or_else(|| Config::default().setting(key)) else {
             return;
         };
-        let written = path
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(path, config.to_text()));
-        if let Err(e) = written {
-            self.notes.push(format!("{NAME}: can't save {}: {e}", path.display()));
+        match self.cfg().apply_setting(key, &value) {
+            Ok(()) => self.unsaved = true,
+            Err(e) => self.notes.push(format!("{NAME}: {e}")),
         }
     }
-    /// Whether the box shows now.
-    pub fn visible(&self) -> bool {
+    /// The config while the box shows; `held` says whether the key is down.
+    pub fn shown(&self, held: impl FnOnce() -> bool) -> Option<&Config> {
         self.config
             .as_ref()
-            .is_some_and(|c| c.shown && (c.mode == Mode::Toggle || self.held))
+            .filter(|c| c.shown && (c.mode == Mode::Toggle || held()))
+    }
+    /// The toggle key went down.
+    pub fn toggle_key(&mut self) {
+        let cfg = self.cfg();
+        if cfg.mode == Mode::Toggle {
+            cfg.shown = !cfg.shown;
+            self.unsaved = true;
+        }
+    }
+    /// Runs a command that is the mod's and gives its lines for chat; None
+    /// for every other command.
+    pub fn command(&mut self, command: &str) -> Option<Vec<String>> {
+        let ran = run(self.cfg(), command)?;
+        self.unsaved |= ran.changed;
+        self.reload_requested |= ran.reload;
+        self.open_requested |= ran.open;
+        Some(ran.chat)
     }
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
@@ -1134,37 +1133,16 @@ impl State {
 
     /// The screen is open now.
     pub fn open_menu(&mut self) {
-        self.menu_open = true;
         self.confirm_reset = false;
+        self.close_requested = false;
     }
-    /// `/blockinfo menu` asks for the screen, opened once chat has closed.
-    pub fn request_open(&mut self) {
-        self.open_requested = true;
-    }
+    /// Whether `/blockinfo menu` asked for the screen (once).
     pub fn take_open(&mut self) -> bool {
         std::mem::take(&mut self.open_requested)
-    }
-    fn close_menu(&mut self) {
-        self.menu_open = false;
-        self.close_requested = true;
     }
     /// Whether the game should close the screen now (once).
     pub fn take_close(&mut self) -> bool {
         std::mem::take(&mut self.close_requested)
-    }
-    /// The game's screen is (`ours`) or isn't the mod's: forget a screen the
-    /// game closed (Escape, another screen).
-    pub fn sync_open(&mut self, ours: bool) {
-        if !ours {
-            self.menu_open = false;
-        }
-    }
-
-    /// A key over the screen: Escape or the menu key close it.
-    pub fn menu_key(&mut self, key: &str, menu_key: &str) {
-        if key == "key.keyboard.escape" || key == menu_key {
-            self.close_menu();
-        }
     }
 
     /// A left click at `at` on the screen drawn last.
@@ -1184,17 +1162,21 @@ impl State {
         };
         let cfg = self.cfg();
         match action {
-            Action::Close => return self.close_menu(),
-            Action::Reload => return self.reload(),
+            Action::Close => {
+                self.close_requested = true;
+                return;
+            }
+            Action::Reload => {
+                self.reload_requested = true;
+                return;
+            }
             Action::Reset if !reset => {
                 self.confirm_reset = true;
                 return;
             }
             Action::Reset => *cfg = Config::default(),
             Action::Shown => cfg.shown = !cfg.shown,
-            Action::Mode => {
-                cfg.click(1);
-            }
+            Action::Mode => cfg.mode = next(&Mode::ALL, cfg.mode),
             Action::Position => cfg.position = next(&Position::ALL, cfg.position),
             Action::Background => cfg.background = next(&Background::ALL, cfg.background),
             Action::Scale(by) => step(&mut cfg.scale, by, 0.25, 4.0),
@@ -1208,7 +1190,7 @@ impl State {
                 }
             }
         }
-        self.save();
+        self.unsaved = true;
     }
 
     /// Draws the settings screen on a `size` GUI, the pointer at `mouse`:
@@ -1276,7 +1258,7 @@ impl State {
             out.text(key, [lx + col - kw, y], if key == "not bound" { DARK } else { INK });
             y += 10.0;
         }
-        let hint = out.fit(&format!("Change keys in Options > Mods > {NAME}"), col);
+        let hint = out.fit("Change keys in Options > Controls", col);
         out.text(&hint, [lx, y + 1.0], DARK);
         y += 12.0;
         out.text(&out.fit(&format!("Saved to config/{CONFIG_FILE}"), col), [lx, y], DARK);
@@ -1315,15 +1297,6 @@ impl State {
         self.widgets = out.widgets;
         (out.draws, icons)
     }
-}
-
-thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
-}
-
-/// Runs `f` with the mod's state.
-pub fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
 #[cfg(test)]
@@ -1434,22 +1407,41 @@ mod tests {
     }
 
     #[test]
-    fn settings_buttons_cycle() {
-        let mut cfg = Config::default();
-        let n = cfg.labels().len();
-        assert_eq!(cfg.click(2), Click::Changed);
-        assert_eq!(cfg.position, Position::TopLeft);
-        cfg.click(3);
-        assert_eq!(cfg.scale, 1.25);
-        cfg.scale = 2.0;
-        cfg.click(3);
-        assert_eq!(cfg.scale, 0.5);
-        cfg.click(5);
-        assert!(!cfg.icon);
-        assert_eq!(cfg.click(n - 2), Click::Reload);
-        assert_eq!(cfg.click(n - 1), Click::Changed);
-        assert_eq!(cfg, Config::default());
-        assert_eq!(cfg.click(n), Click::Nothing);
+    fn the_page_and_the_config_follow_each_other() {
+        let mut s = State::default();
+        s.load(Ok(Some("position = bottom_left\nscale = 1.5".into())));
+        // At first every row is told.
+        let rows = s.take_changed_settings();
+        assert_eq!(rows.len(), setting_keys().count());
+        assert!(rows.contains(&("position", "3".into())));
+        assert!(rows.contains(&("scale", "1.5".into())));
+        assert!(rows.contains(&("show_id", "false".into())));
+        assert_eq!(s.take_changed_settings(), []);
+        // A click on the settings screen tells the page, that row alone.
+        s.act(Action::Mode);
+        assert_eq!(s.take_changed_settings(), [("mode", "1".to_string())]);
+        assert!(s.take_unsaved().unwrap().contains("mode = hold"));
+        // A row changed on the page goes to the file, reset ones too.
+        s.setting_changed("background", Some("1".into()));
+        s.setting_changed("position", None);
+        let text = s.take_unsaved().unwrap();
+        assert!(text.contains("background = tooltip"));
+        assert!(text.contains("position = top_center"));
+        assert_eq!(s.take_unsaved(), None);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written_over() {
+        let mut s = State::default();
+        assert!(s.wants_load());
+        s.load(Err("disk".into()));
+        assert!(!s.wants_load());
+        assert_eq!(s.take_unsaved(), None);
+        assert_eq!(s.take_notes().len(), 1);
+        // One that isn't there is, with the defaults.
+        let mut s = State::default();
+        s.load(Ok(None));
+        assert_eq!(s.take_unsaved(), Some(Config::default().to_text()));
     }
 
     #[test]
@@ -1465,6 +1457,11 @@ mod tests {
         assert_eq!(cfg.colors[5], 0xFF00_FF00);
         assert!(!run(&mut cfg, "blockinfo set scale lots").unwrap().changed);
         assert!(run(&mut cfg, "blockinfo reload").unwrap().reload);
+        // Every word chat completes is one the command knows.
+        for word in COMMAND_WORDS {
+            let ran = run(&mut cfg, &format!("blockinfo {word}")).unwrap();
+            assert!(ran.changed || ran.reload || ran.open, "{word}");
+        }
     }
 
     #[test]
@@ -1502,7 +1499,7 @@ mod tests {
     #[test]
     fn the_settings_screen_changes_and_saves() {
         let mut s = State::default();
-        s.config(None);
+        s.load(Ok(None));
         s.open_menu();
         let hotkeys = [("Show / hide".to_string(), key_label(DEFAULT_TOGGLE))];
         let (draws, icons) = s.menu([480.0, 270.0], [0.0, 0.0], &measure, &hotkeys);
@@ -1532,7 +1529,8 @@ mod tests {
         assert!(!s.cfg().shown);
         s.act(Action::Reset);
         assert_eq!(*s.cfg(), Config::default());
-        s.menu_key("key.keyboard.escape", DEFAULT_MENU);
+        assert!(s.take_unsaved().is_some());
+        s.act(Action::Close);
         assert!(s.take_close());
     }
 
@@ -1555,9 +1553,12 @@ mod tests {
     #[test]
     fn hold_mode_shows_only_while_held() {
         let mut s = State::default();
-        s.config(None).mode = Mode::Hold;
-        assert!(!s.visible());
-        s.held = true;
-        assert!(s.visible());
+        s.load(Ok(Some("mode = hold".into())));
+        assert!(s.shown(|| false).is_none());
+        assert!(s.shown(|| true).is_some());
+        // The key only shows it: nothing to save.
+        s.toggle_key();
+        assert!(s.shown(|| true).is_some());
+        assert_eq!(s.take_unsaved(), None);
     }
 }
